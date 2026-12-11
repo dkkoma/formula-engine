@@ -28,6 +28,7 @@
     "build": "tsup src/index.ts --format esm,cjs --dts --clean"
   },
   "devDependencies": {
+    "temporal-polyfill": "^1.0.9",
     "tsup": "^9.0.0",
     "typescript": "^6.0.3",
     "vitest": "^5.1.2"
