@@ -3,11 +3,12 @@ export type { CalendarAdapter, CalendarUnit, DateTimeFields, ElapsedUnit } from 
 export type { ColumnDef, ColumnId } from "./compiler";
 export { createEngine, toRows } from "./engine";
 export type { CellInput, ComputeOptions, ComputeResult, Engine, EngineOptions, Row } from "./engine";
+export { toDisplayFormula, toStoredFormula } from "./formula-text";
 export type { CustomFunction, Param, ParamType, Signature } from "./functions/types";
 export { tokenize } from "./lexer";
 export type { Punct, Token } from "./lexer";
 export { parse } from "./parser";
-export type { ParseError, Result } from "./result";
+export type { ColumnNameError, ParseError, Result } from "./result";
 export { temporalCalendar } from "./temporal-calendar";
 export type { TemporalLike } from "./temporal-calendar";
 export type { ErrorCode, ErrorValue, Value } from "./values";
