@@ -32,7 +32,7 @@ type Compiled = { ok: true; node: Node; refs: Set<ColumnId>; direction: Directio
 const STAGES = ["reference", "function", "rowOffset"] as const;
 type Stage = (typeof STAGES)[number];
 
-export function labelOf(column: ColumnDef): string {
+function labelOf(column: ColumnDef): string {
 	return column.name === undefined ? `{#${column.id}}` : `{${column.name}}`;
 }
 
