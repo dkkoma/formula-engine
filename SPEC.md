@@ -66,6 +66,54 @@ const result = engine.compute(rows);
   ```
 
   アプリは行単位でデータを持っているので、表示などに行の形が必要な場合はこれを使う。
+  計算式を持つ列が1つもないときは、行数がわからないので空の配列を返す。
+
+### 2.1 エンジンの作成と更新
+
+```ts
+type ColumnDef = { id: ColumnId; name?: string; formula?: string };
+
+interface Engine {
+  readonly errors: Record<ColumnId, ErrorValue>;              // 登録時に見つかったエラー。エラーのある列だけを持つ
+  setColumns(columns: ColumnDef[]): Record<ColumnId, ErrorValue>;
+  registerFunction(name: string, impl: CustomFunction, signature: Signature): Record<ColumnId, ErrorValue>;
+  compute(rows: Row[], options?: ComputeOptions): ComputeResult;
+  signatures(): Record<string, Signature>;                      // 組み込み関数と独自関数のシグネチャ（§10.1）
+}
+```
+
+- `createEngine` はエンジンを返し、登録時のエラーは `engine.errors` で読める。`setColumns` と `registerFunction` は、更新した後の `errors` を返す。
+- **エンジンが持つのは列の定義と関数だけ。** 列の定義や関数が変わるたびに、すべての式を検証し直す。そのため、`registerFunction` より前に登録した式でも、その関数を使っていれば、登録した時点で有効になる。
+- 呼び出し側の誤りは、値ではなく例外（`TypeError`）にする。
+  - `timeZone` が IANA のタイムゾーン名として使えない。
+  - 列IDが重複している。
+  - `calendar` を省略したのに、実行環境に `Temporal` がない。
+  - 関数名が §3.3 の形式に合わない、または組み込み関数と同じ名前である。
+- `ComputeOptions` は今は空のオブジェクト型とし、将来のオプションの置き場にする（§5.2）。
+
+### 2.2 行の入力
+
+```ts
+type Row = Record<ColumnId, CellInput>;
+type CellInput = Value | number | string | boolean | null | undefined;
+```
+
+- 行のキーは列ID。キーがない、または `null` か `undefined` のセルは Blank として扱う。
+- JS の `number`、`string`、`boolean` はそのまま Number、String、Boolean にする。Instant は `{ type: "instant", us }` の形でしか渡せない。
+- 渡された値は境界で検査する。有限でない数値と、§6.2 の範囲外や整数でない Instant は `#NUM!` にする。
+- 計算式を持つ列の値が `rows` に入っていても、無視して計算し直す。列の定義にない列IDのキーも無視する。
+
+### 2.3 式の保存形式と表示形式の変換
+
+```ts
+toStoredFormula(formula: string, columns: ColumnDef[]): Result<string>;  // {列名} → {#列ID}
+toDisplayFormula(formula: string, columns: ColumnDef[]): string;         // {#列ID} → {列名}
+```
+
+- 字句解析のトークンの位置を使い、列参照の部分だけを書き換える。空白や大文字小文字など、それ以外の部分はそのまま残す。
+- `toStoredFormula` は、字句のエラーと、存在しない列名（`#NAME?`）をエラーとして返す。すでに `{#列ID}` の形の参照はそのまま残す。
+- `toDisplayFormula` は、存在しない列IDや `name` のない列の参照を `{#列ID}` のまま残す。式が字句解析できなければ、元の文字列をそのまま返す。
+- エンジンは保存形式だけを扱う。登録する式に `{列名}` の形の参照があれば `#NAME?` にする。
 
 ---
 
@@ -124,6 +172,8 @@ const result = engine.compute(rows);
 - 括弧 `( )`、関数呼び出し、単項の `-` と `+` は、それぞれ入れ子を1段深くする。入れ子は**合わせて20段まで**とし、超えたら構文エラー（`#ERROR!`）にする。
   - 例：`IF({a}, (1 + 2) * 3, -{b})` は `IF` の中で括弧と単項の `-` がそれぞれ1段深くするので、最も深いところで2段。
   - 理由：構文解析は再帰で行うので、上限がないと深い入れ子でスタックがあふれ、エラーを値として返せなくなる（§9.2）。実用の式は10段に届かないので、余裕をみて20段にする。
+- 式の長さは **8,192文字（UTF-16 のコード単位）まで**とし、超えたら構文エラー（`#ERROR!`）にする（Excel と同じ上限）。
+  - 理由：`1+1+…+1` のような演算子の連なりは入れ子の段数には数えないが、AST は深くなる。長さに上限を置くことで、評価のときにもスタックがあふれないことを保証する。
 
 ---
 
@@ -139,12 +189,26 @@ NEXT(n [, default])
 - 参照先は**その式を持つ列自身**。n 行前、または n 行後の同じ列の値を返す。
 - `n` は**正の整数リテラル**に限る。式や0、負の数、小数は登録時にエラー（`#ERROR!`）。
 - 参照先が範囲外のときは `default` を返す。`default` を省略した場合は `#N/A`。
-- `default` には任意の式を書ける。ただし、その中で `PREV` や `NEXT` を使うことはできない。
+- `default` には任意の式を書ける。ただし、その中で `PREV` や `NEXT` を使うことはできない（登録時に `#ERROR!`）。
+- `default` は参照先が範囲外のときだけ、今の行の値で評価する。
+- 参照先の値がエラーなら、そのエラーを返す。
 
 ### 4.2 制約
 
 - **1つの列の式では、`PREV` と `NEXT` のどちらか一方しか使えない。** 両方を使うと循環が起こり得るので、登録時にエラー（`#CYCLE!`）にする。
 - 条件分岐の中で使われている場合も含めて、一律に禁止する。
+
+### 4.4 登録時の検査の順番
+
+1つの式に複数の問題があるときは、次の順に検査し、最初に見つかったものだけを返す。同じ段階の中では、式の左にあるものを先に返す。
+
+1. 構文（`#ERROR!`）。式の長さと入れ子の上限（§3.6）を含む。
+2. 列参照：`{列名}` の形の参照は `#NAME?`、存在しない列IDは `#REF!`。
+3. 関数：存在しない関数は `#NAME?`、引数の数がシグネチャに合わないものは `#ERROR!`。
+4. `PREV` と `NEXT`：`n` が正の整数リテラルでないもの、`default` の中の `PREV` や `NEXT` は `#ERROR!`。両方を使っていれば `#CYCLE!`。
+5. 同じ行の参照による循環（§5.1）：循環に含まれるすべての列を `#CYCLE!` にする。自分自身を `{#自分の列ID}` で参照する式も循環とする。
+
+- 登録時のエラーがある列を参照する列は、登録時のエラーにはしない。計算のときに、参照した値としてそのエラーを受け取る（伝播するか `IFERROR` などで扱うかは式しだい）。
 
 ### 4.3 「前の行」と「次の行」の順番
 
@@ -211,6 +275,9 @@ type Value =
 - 結果が `NaN` か `±Infinity` になったら `#NUM!` にする。
 - **数値を文字列に変換するときは、有効数字15桁に丸める**（例：`0.1 + 0.2` は `"0.3"` になる）。
 - **数値の `=` と `<>` の比較も、有効数字15桁に丸めてから行う**（例：`0.1 + 0.2 = 0.3` は TRUE）。
+- 15桁に丸めた後の文字列の形は JS の `String()` に従う（例：`1e+21`、`1e-7`）。
+- `-0` は `0` にそろえる。
+- `0^0` は `1`（JS の `**` と同じ）。0 による割り算は `#DIV/0!`、それ以外で `NaN` や `±Infinity` になったものは `#NUM!`。
 
 ### 6.2 Instant
 
@@ -243,7 +310,11 @@ type Value =
   - Boolean：`=` と `<>` だけ。大小比較は `#VALUE!`。
   - Instant：マイクロ秒単位で正確に比較する。
 - Blank は、0、`""`、FALSE のいずれとも等しいとみなす。
+  - 大小比較では、Blank を相手の型の値（Number なら 0、String なら `""`）として扱う。相手が Boolean か Instant なら `#VALUE!`。
+  - Blank どうしは等しい（`=` は TRUE、`<` は FALSE、`<=` は TRUE）。
+  - Instant と Blank は異なる型として扱う（`=` は FALSE）。
 - 異なる型どうしの場合、`=` は FALSE、`<>` は TRUE、大小比較は `#VALUE!`。
+- 被演算子のどちらかがエラーなら、左から順に最初のエラーを返す（§9.2）。
 
 ### 7.2 明示的な変換
 
@@ -257,6 +328,21 @@ type Value =
   - たとえば `"12"`、`"-1.5"`、`".5"`、`"5."`、`"1.23E+15"` は受け付ける。
   - `""`、`"0x10"`、`"Infinity"`、`"1,000"` は受け付けない。JS の `Number()` は一部を数値に変換してしまうので、形式を確認してから変換する。
 - 文字列を日時にするには `DATETIMEVALUE("2026-12-11T10:00:00+09:00")` を使う。
+
+### 7.3 関数の引数
+
+関数の引数は、シグネチャで宣言した型（§10.1）に応じて次のように変換する。
+
+| 引数の型 | 変換 |
+|---|---|
+| `number` | 算術演算と同じ（Blank は 0、それ以外の型は `#VALUE!`） |
+| `string` | 文字列連結と同じ（数値は15桁、真偽値は `"TRUE"`、Blank は `""`、Instant は ISO 8601） |
+| `boolean` | 条件と同じ（Blank は FALSE、それ以外の型は `#VALUE!`） |
+| `instant` | Instant はそのまま。それ以外の型は `#VALUE!`。Blank は §8.4 のとおり、関数が Blank を返す |
+| `any` | 変換しない |
+
+- 整数を求める引数（桁数や文字数など）に小数を渡したときは、0 の方向に切り捨てる。
+- 引数のエラーは、関数を呼ぶ前に、左から順に最初のものを返す。例外は §10.2 で「エラーを受け取る」と書いた関数だけ。
 
 ---
 
@@ -301,6 +387,12 @@ type Value =
 
 - `DATETIMEVALUE` は ISO 8601 形式を受け付ける。オフセットのない文字列は `timeZone` の上の時刻として解釈する。
 - 日時の関数に Blank を渡したときは **Blank を返す**。
+- 単位の文字列は §8.3 の小文字の名前だけを受け付ける。それ以外は `#VALUE!`。`DATETRUNC` は §8.3 のすべての単位を受け付ける。週の始まりは月曜日とする。
+- `WEEKDAY` は ISO 8601 に合わせ、月曜日を 1、日曜日を 7 とする。
+- `DATETIME` の各引数は整数に限る（小数は `#VALUE!`）。月が 1〜12、日がその月にある日、時が 0〜23、分と秒が 0〜59、マイクロ秒が 0〜999999 の範囲になければ `#NUM!`。
+- 壁時計の時刻が夏時間の切り替えで存在しない、または2回あるときは、Temporal の `disambiguation: "compatible"` と同じに解決する（存在しなければ後ろへずらし、2回あれば早い方）。
+- `DATETIMEVALUE` が受け付ける形式：`YYYY-MM-DD`（その日の0時）、`YYYY-MM-DDThh:mm`、`YYYY-MM-DDThh:mm:ss`、秒の後に1〜6桁の小数。末尾に `Z` か `±hh:mm` のオフセットを付けてもよい。それ以外の形式や、存在しない日付は `#VALUE!`。
+- `DATEADD` で経過時間の単位に小数を足した結果は、マイクロ秒の整数に四捨五入する（0 から遠い方へ）。
 
 ### 8.5 文字列への変換
 
@@ -311,6 +403,8 @@ type Value =
 
 - カレンダーの計算には Temporal API（`Temporal.ZonedDateTime`）を使う。
 - ライブラリが実行環境に依存しないよう、カレンダー計算の部分は**差し替えられるアダプタ**にする。Temporal を持たない環境では、利用側が polyfill を使ったアダプタを渡す。
+- ライブラリは、Temporal の名前空間からアダプタを作る `temporalCalendar(Temporal)` を提供する。`calendar` を省略すると `temporalCalendar(globalThis.Temporal)` を使う。polyfill を使うときは `temporalCalendar(polyfill.Temporal)` を渡す。
+- ライブラリ自体は polyfill に依存しない。
 
 ---
 
@@ -327,7 +421,7 @@ type Value =
 | `#REF!` | 参照している列が削除された |
 | `#NAME?` | 存在しない関数名や列名を使った |
 | `#CYCLE!` | 循環参照がある。`PREV` と `NEXT` を混在させた |
-| `#ERROR!` | 構文エラー。`PREV` や `NEXT` の `n` が不正 |
+| `#ERROR!` | 構文エラー。関数の引数の数が合わない。`PREV` や `NEXT` の `n` や `default` が不正 |
 
 ### 9.2 扱い
 
@@ -368,6 +462,57 @@ engine.registerFunction(name, impl, signature);
 - アプリ側から独自の関数を追加できる。
 - 組み込み関数と同じ名前は登録できない。
 - 独自関数も決定的であること（同じ引数には同じ結果を返すこと）を利用側の約束とする。
+
+```ts
+type ParamType = "number" | "string" | "boolean" | "instant" | "any";
+type Param = { name: string; type: ParamType; optional?: boolean };
+type Signature = {
+  params: Param[];          // optional の引数は末尾にだけ置ける
+  variadic?: Param;         // 残りの引数をすべてこの型で受け取る
+  returns: ParamType;
+  description?: string;     // 入力補完に表示する説明
+};
+type CustomFunction = (args: Value[]) => Value;
+```
+
+- 独自関数の `impl` は、§7.3 の変換を済ませた値を受け取る。省略した引数は配列に入らない。引数にエラーがあれば `impl` は呼ばれず、そのエラーが結果になる。
+- `impl` が例外を投げたら `#VALUE!` にし、例外のメッセージを説明文にする。`impl` が返した Number は §6.1 の規則で検査する。
+- 同じ名前の独自関数をもう一度登録すると、前のものを置き換える。
+- 組み込み関数も同じ形のシグネチャを持ち、`engine.signatures()` で一覧を得られる。
+
+### 10.2 各関数の仕様
+
+細かい挙動は Excel に合わせる。ただし型の変換は §7 に従い、Excel と違うところはこの表に書く。引数の型は §7.3 の変換に従う。
+
+| 関数 | 引数 | 戻り値と挙動 |
+|---|---|---|
+| `IF(条件, 真の値[, 偽の値])` | boolean, any, any | 偽の値を省略して条件が FALSE なら Blank（Excel は FALSE） |
+| `IFS(条件1, 値1, …)` | boolean, any の組 | 最初に TRUE になった条件の値。どれも TRUE でなければ `#N/A`。組になっていなければ登録時に `#ERROR!` |
+| `AND(条件, …)`、`OR(条件, …)` | boolean を1個以上 | 左から評価し、結果が決まったら残りを評価しない |
+| `NOT(条件)` | boolean | |
+| `SWITCH(式, 値1, 結果1, …[, 既定値])` | any | `式 = 値` を §7.1 の `=` で比べ、最初に一致した結果を返す。一致がなく既定値もなければ `#N/A` |
+| `IFERROR(値, 代わりの値)` | any, any | 値がエラーなら代わりの値。**エラーを受け取る** |
+| `ISERROR`、`ISBLANK`、`ISNUMBER`、`ISTEXT`（値） | any | Boolean。**エラーを受け取る**（`ISBLANK(エラー)` は FALSE） |
+| `SUM(数値, …)` | number を1個以上 | 合計。Blank は 0 |
+| `MIN(数値, …)`、`MAX(数値, …)` | number を1個以上 | **Blank の引数は無視する**（Excel の直接の引数は 0 として扱う）。すべて Blank なら Blank |
+| `ABS(数値)` | number | |
+| `ROUND(数値[, 桁数])` | number, number | 0 から遠い方への四捨五入。桁数は既定 0、負の値も可。`ROUND(2.675, 2)` は 2.68（2進数の誤差で 2.67 にしない） |
+| `ROUNDUP`、`ROUNDDOWN`（数値[, 桁数]） | number, number | 0 から遠い方、0 の方へ丸める |
+| `INT(数値)` | number | 負の無限大の方へ切り捨てる |
+| `MOD(数値, 除数)` | number, number | 結果の符号は除数と同じ。除数が 0 なら `#DIV/0!` |
+| `LEN(文字列)` | string | 文字数 |
+| `LEFT(文字列[, 文字数])`、`RIGHT(文字列[, 文字数])` | string, number | 文字数は既定 1。負なら `#VALUE!` |
+| `MID(文字列, 開始, 文字数)` | string, number, number | 開始は 1 から。開始が 1 未満、文字数が負なら `#VALUE!` |
+| `UPPER`、`LOWER`（文字列） | string | ロケールに依存しない `toUpperCase` / `toLowerCase` |
+| `TRIM(文字列)` | string | 前後のスペース（U+0020）を除き、間の連続するスペースを1つにする |
+| `CONCAT(文字列, …)` | string を1個以上 | `&` と同じ |
+| `SUBSTITUTE(文字列, 検索, 置換[, 何番目])` | string, string, string, number | 何番目を省略するとすべて置き換える。検索が `""` なら元の文字列 |
+| `FIND(検索, 対象[, 開始])` | string, string, number | 大文字小文字を区別して探し、1 から数えた位置を返す。見つからなければ `#VALUE!` |
+| `VALUE(文字列)` | any | §7.2。Number はそのまま、Blank は Blank、それ以外の型は `#VALUE!` |
+| `PREV`、`NEXT` | §4 | |
+| 日時の関数 | §8 | |
+
+- 文字数と位置（`LEN`、`LEFT`、`RIGHT`、`MID`、`FIND`）は **Unicode のコードポイント単位**で数える。サロゲートペアの途中で文字列を切らないため。文字列の比較（§7.1）は UTF-16 のコード単位のまま。
 
 ---
 
