@@ -1,5 +1,5 @@
 import type { CalendarAdapter, Context } from "./calendar";
-import { type ColumnDef, type ColumnId, compilePlan, type Plan } from "./compiler";
+import { type ColumnDef, type ColumnId, compilePlan, type Plan, ROW_OFFSET_SIGNATURES } from "./compiler";
 import { copySignature, customFunction } from "./functions/custom";
 import { BUILTINS } from "./functions/index";
 import type { Builtin, CustomFunction, Signature } from "./functions/types";
@@ -49,7 +49,9 @@ export function createEngine(options: EngineOptions): Engine {
 				throw new TypeError(`関数名「${String(name)}」は [A-Za-z_][A-Za-z0-9_]* の形にしてください`);
 			}
 			const upper = name.toUpperCase();
-			if (Object.hasOwn(BUILTINS, upper)) throw new TypeError(`${upper} は組み込み関数と同じ名前です`);
+			if (Object.hasOwn(BUILTINS, upper) || Object.hasOwn(ROW_OFFSET_SIGNATURES, upper)) {
+				throw new TypeError(`${upper} は組み込み関数と同じ名前です`);
+			}
 			if (typeof impl !== "function") throw new TypeError("impl には関数を渡してください");
 			custom.set(upper, customFunction(impl, signature));
 			plan = compilePlan(columns, functions(), ctx);
@@ -59,7 +61,11 @@ export function createEngine(options: EngineOptions): Engine {
 			return run(plan, rows);
 		},
 		signatures() {
-			return Object.fromEntries([...functions()].map(([name, entry]) => [name, copySignature(entry.signature)]));
+			const signatures = [
+				...[...functions()].map(([name, entry]) => [name, entry.signature] as const),
+				...Object.entries(ROW_OFFSET_SIGNATURES),
+			];
+			return Object.fromEntries(signatures.map(([name, signature]) => [name, copySignature(signature)]));
 		},
 	};
 }

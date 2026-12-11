@@ -1,6 +1,6 @@
 import type { BinaryOp, Expr } from "./ast";
 import type { Context } from "./calendar";
-import type { Builtin, ParamType } from "./functions/types";
+import type { Builtin, ParamType, Signature } from "./functions/types";
 import { ARITHMETIC, COMPARISON, convertArg, toNumber, toText } from "./operators";
 import { parse } from "./parser";
 import { BLANK, bool, type ErrorValue, error, type NonError, num, str, type Value } from "./values";
@@ -46,7 +46,47 @@ const UNUSED = constant(BLANK);
 
 export type Functions = ReadonlyMap<string, Builtin>;
 
-function arityProblem(name: string, { signature, pairs }: Builtin, count: number): string | undefined {
+// PREV と NEXT は関数の表に入れず、コンパイラが特別に扱う（§4）。
+type RowOffset = "PREV" | "NEXT";
+
+const rowOffsetSignature = (description: string): Signature => ({
+	params: [
+		{ name: "n", type: "number" },
+		{ name: "既定値", type: "any", optional: true },
+	],
+	returns: "any",
+	description,
+});
+
+export const ROW_OFFSET_SIGNATURES: Readonly<Record<RowOffset, Signature>> = {
+	PREV: rowOffsetSignature("この列の n 行前の値を返す。範囲外なら既定値（省略すると #N/A）を返す"),
+	NEXT: rowOffsetSignature("この列の n 行後の値を返す。範囲外なら既定値（省略すると #N/A）を返す"),
+};
+
+function isRowOffset(name: string): name is RowOffset {
+	return name === "PREV" || name === "NEXT";
+}
+
+function usesRowOffset(expr: Expr): boolean {
+	const stack = [expr];
+	for (let e = stack.pop(); e !== undefined; e = stack.pop()) {
+		if (e.kind === "call") {
+			if (isRowOffset(e.name)) return true;
+			stack.push(...e.args);
+		} else if (e.kind === "unary") {
+			stack.push(e.operand);
+		} else if (e.kind === "binary") {
+			stack.push(e.left, e.right);
+		}
+	}
+	return false;
+}
+
+function arityProblem(
+	name: string,
+	{ signature, pairs }: Pick<Builtin, "signature" | "pairs">,
+	count: number,
+): string | undefined {
 	const { params, variadic } = signature;
 	const min = params.filter((p) => !p.optional).length;
 	const max = variadic === undefined ? params.length : Number.POSITIVE_INFINITY;
@@ -66,6 +106,7 @@ function paramTypeAt({ signature, pairs }: Builtin, i: number): ParamType {
 }
 
 function compileFormula(
+	self: Column,
 	formula: string,
 	columns: ReadonlyMap<ColumnId, Column>,
 	functions: Functions,
@@ -80,6 +121,7 @@ function compileFormula(
 		return UNUSED;
 	};
 	const refs = new Set<ColumnId>();
+	let direction: Direction = "none";
 
 	const labelAt = (expr: Expr) => (expr.kind === "columnId" ? columns.get(expr.id)?.label : undefined);
 
@@ -111,6 +153,7 @@ function compileFormula(
 	}
 
 	function call({ name, args }: Extract<Expr, { kind: "call" }>): Node {
+		if (isRowOffset(name)) return rowOffset(name, args);
 		const entry = functions.get(name);
 		if (entry === undefined) {
 			report("function", error("#NAME?", `関数 ${name} はありません`));
@@ -157,6 +200,38 @@ function compileFormula(
 				values[i] = v;
 			}
 			return impl(values, ctx);
+		};
+	}
+
+	function rowOffset(name: RowOffset, args: Expr[]): Node {
+		const problem = arityProblem(name, { signature: ROW_OFFSET_SIGNATURES[name] }, args.length);
+		const [n, fallbackExpr] = args;
+		const k = n?.kind === "number" && Number.isInteger(n.value) && n.value > 0 ? n.value : undefined;
+		const own = name === "PREV" ? "prev" : "next";
+		if (problem !== undefined) {
+			report("function", error("#ERROR!", problem));
+		} else {
+			if (direction !== "none" && direction !== own) {
+				report("rowOffset", error("#CYCLE!", "PREV と NEXT は1つの式の中で一緒に使えません"));
+			}
+			if (k === undefined) report("rowOffset", error("#ERROR!", `${name} の1つ目の引数には正の整数を書いてください`));
+			if (fallbackExpr !== undefined && usesRowOffset(fallbackExpr)) {
+				report("rowOffset", error("#ERROR!", `${name} の既定値の中では PREV と NEXT を使えません`));
+			}
+			if (direction === "none") direction = own;
+		}
+		const [, fallback] = args.map(compile);
+		if (k === undefined) return UNUSED;
+
+		const missing = error("#N/A", name === "PREV" ? `${k}行前の行がありません` : `${k}行後の行がありません`);
+		const { slot } = self;
+		const offset = name === "PREV" ? -k : k;
+		// 自分の列は PREV なら先頭から、NEXT なら末尾から計算するので、参照先の行は計算済み。
+		return (data, r) => {
+			const values = data[slot]!;
+			const target = r + offset;
+			if (target >= 0 && target < values.length) return values[target]!;
+			return fallback === undefined ? missing : fallback(data, r);
 		};
 	}
 
@@ -238,7 +313,7 @@ function compileFormula(
 		const e = found.get(stage);
 		if (e !== undefined) return { ok: false, error: e };
 	}
-	return { ok: true, node, refs, direction: "none" };
+	return { ok: true, node, refs, direction };
 }
 
 // Tarjan の強連結成分分解。辺は参照する側から参照される側へ向けるので、参照される側の成分から順に返す。
@@ -277,7 +352,9 @@ export function compilePlan(defs: readonly ColumnDef[], functions: Functions, ct
 		defs.map((def, slot) => [def.id, { id: def.id, slot, label: labelOf(def), formula: def.formula }]),
 	);
 	const formulas: FormulaColumn[] = [...columns.values()].flatMap((c) =>
-		c.formula === undefined ? [] : [{ ...c, compiled: compileFormula(c.formula, columns, functions, ctx), deps: [] }],
+		c.formula === undefined
+			? []
+			: [{ ...c, compiled: compileFormula(c, c.formula, columns, functions, ctx), deps: [] }],
 	);
 	const formulaById = new Map(formulas.map((f) => [f.id, f]));
 	for (const f of formulas) {
