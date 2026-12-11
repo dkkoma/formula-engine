@@ -22,3 +22,6 @@ export interface CalendarAdapter {
 	diffCalendar(start: number, end: number, unit: CalendarUnit, timeZone: string): number;
 	truncate(us: number, unit: ElapsedUnit | CalendarUnit, timeZone: string): number;
 }
+
+// 式の評価に使う、エンジン全体で1つの設定。
+export type Context = { timeZone: string; calendar: CalendarAdapter };
