@@ -214,6 +214,24 @@ describe("parse", () => {
 		});
 	});
 
+	describe("式の長さの上限", () => {
+		const sum = (length: number) => "1+".repeat((length - 1) / 2) + "1";
+
+		it("8,192文字までは書けて、8,193文字は構文エラー", () => {
+			expect(sum(8191)).toHaveLength(8191);
+			expect(parse(sum(8191)).ok).toBe(true);
+			expect(parse(`${sum(8191)} `).ok).toBe(true);
+			expect(parse(`${sum(8191)}  `)).toMatchObject({ ok: false, error: { code: "#ERROR!", start: 8192, end: 8193 } });
+		});
+
+		it("長さは UTF-16 のコード単位で数える", () => {
+			const text = (units: number) => `"${"😀".repeat((units - 2) / 2)}"`;
+			expect(text(8192)).toHaveLength(8192);
+			expect(parse(text(8192)).ok).toBe(true);
+			expect(parse(`${text(8192)} `).ok).toBe(false);
+		});
+	});
+
 	describe("エラーの位置", () => {
 		it.each([
 			["1 + %", 4, 5],

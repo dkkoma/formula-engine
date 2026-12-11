@@ -3,6 +3,7 @@ import { type Punct, type Token, tokenize } from "./lexer";
 import { type ParseError, type Result, syntaxError } from "./result";
 
 const MAX_DEPTH = 20;
+const MAX_LENGTH = 8192;
 
 class ParseFailure {
 	readonly error: ParseError;
@@ -12,6 +13,9 @@ class ParseFailure {
 }
 
 export function parse(source: string): Result<Expr> {
+	if (source.length > MAX_LENGTH) {
+		return { ok: false, error: syntaxError(`式が長すぎます（${MAX_LENGTH}文字まで）`, MAX_LENGTH, source.length) };
+	}
 	const lexed = tokenize(source);
 	if (!lexed.ok) return lexed;
 	try {
