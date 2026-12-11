@@ -1,6 +1,7 @@
 import type { BinaryOp, Expr } from "./ast";
 import type { Context } from "./calendar";
-import { ARITHMETIC, COMPARISON, toNumber, toText } from "./operators";
+import type { Builtin, ParamType } from "./functions/types";
+import { ARITHMETIC, COMPARISON, convertArg, toNumber, toText } from "./operators";
 import { parse } from "./parser";
 import { BLANK, bool, type ErrorValue, error, type NonError, num, str, type Value } from "./values";
 
@@ -43,7 +44,33 @@ const constant =
 // エラーを報告した式の代わりに置く。その式は計算しないので、値は使われない。
 const UNUSED = constant(BLANK);
 
-function compileFormula(formula: string, columns: ReadonlyMap<ColumnId, Column>, ctx: Context): Compiled {
+export type Functions = ReadonlyMap<string, Builtin>;
+
+function arityProblem(name: string, { signature, pairs }: Builtin, count: number): string | undefined {
+	const { params, variadic } = signature;
+	const min = params.filter((p) => !p.optional).length;
+	const max = variadic === undefined ? params.length : Number.POSITIVE_INFINITY;
+	if (count < min || count > max) {
+		if (min === max) return `${name} の引数は${min}個です`;
+		if (max === Number.POSITIVE_INFINITY) return `${name} の引数は${min}個以上です`;
+		return `${name} の引数は${min}〜${max}個です`;
+	}
+	if (pairs && count % params.length !== 0) return `${name} の引数は${params.length}個ずつの組で書いてください`;
+	return undefined;
+}
+
+function paramTypeAt({ signature, pairs }: Builtin, i: number): ParamType {
+	const { params, variadic } = signature;
+	const param = pairs ? params[i % params.length] : (params[i] ?? variadic);
+	return param?.type ?? "any";
+}
+
+function compileFormula(
+	formula: string,
+	columns: ReadonlyMap<ColumnId, Column>,
+	functions: Functions,
+	ctx: Context,
+): Compiled {
 	const parsed = parse(formula);
 	if (!parsed.ok) return { ok: false, error: error("#ERROR!", parsed.error.message) };
 
@@ -78,12 +105,59 @@ function compileFormula(formula: string, columns: ReadonlyMap<ColumnId, Column>,
 				return unary(expr.op, compile(expr.operand), labelAt(expr.operand));
 			case "binary":
 				return chain(expr);
-			case "call": {
-				report("function", error("#NAME?", `関数 ${expr.name} はありません`));
-				for (const arg of expr.args) compile(arg);
-				return UNUSED;
-			}
+			case "call":
+				return call(expr);
 		}
+	}
+
+	function call({ name, args }: Extract<Expr, { kind: "call" }>): Node {
+		const entry = functions.get(name);
+		if (entry === undefined) {
+			report("function", error("#NAME?", `関数 ${name} はありません`));
+		} else {
+			const problem = arityProblem(name, entry, args.length);
+			if (problem !== undefined) report("function", error("#ERROR!", problem));
+		}
+		const nodes = args.map(compile);
+		if (entry === undefined) return UNUSED;
+
+		const context = `${name} の引数`;
+		const types = args.map((_, i) => paramTypeAt(entry, i));
+		const converters = args.map((arg, i) => {
+			const type = types[i] ?? "any";
+			const label = labelAt(arg);
+			return (v: NonError) => convertArg(v, type, label, context, ctx);
+		});
+
+		if (entry.kind === "lazy") {
+			const { impl } = entry;
+			return (data, r) =>
+				impl(
+					nodes.map((node, i) => () => {
+						const v = node(data, r);
+						return v.type === "error" ? v : converters[i]!(v);
+					}),
+					ctx,
+				);
+		}
+
+		const { impl } = entry;
+		return (data, r) => {
+			const values: NonError[] = new Array(nodes.length);
+			for (let i = 0; i < nodes.length; i++) {
+				const v = nodes[i]!(data, r);
+				if (v.type === "error") return v;
+				values[i] = v;
+			}
+			for (let i = 0; i < nodes.length; i++) {
+				const v = converters[i]!(values[i]!);
+				if (v.type === "error") return v;
+				// §7.3: instant の引数に Blank を渡すと、関数は Blank を返す。
+				if (v.type === "blank" && types[i] === "instant") return BLANK;
+				values[i] = v;
+			}
+			return impl(values, ctx);
+		};
 	}
 
 	function unary(op: "+" | "-", operand: Node, label: string | undefined): Node {
@@ -198,12 +272,12 @@ function components<T>(nodes: readonly T[], edges: (node: T) => readonly T[]): T
 
 type FormulaColumn = Column & { compiled: Compiled; deps: FormulaColumn[] };
 
-export function compilePlan(defs: readonly ColumnDef[], ctx: Context): Plan {
+export function compilePlan(defs: readonly ColumnDef[], functions: Functions, ctx: Context): Plan {
 	const columns = new Map<ColumnId, Column>(
 		defs.map((def, slot) => [def.id, { id: def.id, slot, label: labelOf(def), formula: def.formula }]),
 	);
 	const formulas: FormulaColumn[] = [...columns.values()].flatMap((c) =>
-		c.formula === undefined ? [] : [{ ...c, compiled: compileFormula(c.formula, columns, ctx), deps: [] }],
+		c.formula === undefined ? [] : [{ ...c, compiled: compileFormula(c.formula, columns, functions, ctx), deps: [] }],
 	);
 	const formulaById = new Map(formulas.map((f) => [f.id, f]));
 	for (const f of formulas) {

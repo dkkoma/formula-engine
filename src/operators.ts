@@ -1,13 +1,16 @@
 import type { Context } from "./calendar";
+import type { ParamType } from "./functions/types";
 import {
 	BLANK,
 	bool,
 	type ErrorValue,
 	error,
+	FALSE,
 	type NonError,
 	numberToText,
 	num,
 	round15,
+	str,
 	TYPE_NAMES,
 	type Value,
 } from "./values";
@@ -16,6 +19,8 @@ export type ArithmeticOp = "+" | "-" | "*" | "/" | "^";
 export type ComparisonOp = "=" | "<>" | "<" | ">" | "<=" | ">=";
 
 const DIV_ZERO = error("#DIV/0!", "0 で割りました");
+const ZERO: NonError = { type: "number", value: 0 };
+const EMPTY_STRING: NonError = { type: "string", value: "" };
 
 export const ARITHMETIC: Record<ArithmeticOp, (x: number, y: number) => Value> = {
 	"+": (x, y) => num(x + y),
@@ -61,6 +66,28 @@ export function toCondition(v: NonError, label: string | undefined, context: str
 	return mismatch(v, label, context);
 }
 
+// §7.3 の関数の引数の変換。instant の引数に渡した Blank は Blank のまま返し、関数が Blank を返すかは呼び出し側が決める。
+export function convertArg(
+	v: NonError,
+	type: ParamType,
+	label: string | undefined,
+	context: string,
+	ctx: Context,
+): Value {
+	switch (type) {
+		case "any":
+			return v;
+		case "number":
+			return v.type === "number" ? v : v.type === "blank" ? ZERO : mismatch(v, label, context);
+		case "string":
+			return v.type === "string" ? v : str(toText(v, ctx));
+		case "boolean":
+			return v.type === "boolean" ? v : v.type === "blank" ? FALSE : mismatch(v, label, context);
+		case "instant":
+			return v.type === "instant" || v.type === "blank" ? v : mismatch(v, label, context);
+	}
+}
+
 function isEmptyLike(v: NonError): boolean {
 	switch (v.type) {
 		case "blank":
@@ -92,8 +119,6 @@ export function equals(a: NonError, b: NonError): boolean {
 	}
 }
 
-const ZERO: NonError = { type: "number", value: 0 };
-const EMPTY_STRING: NonError = { type: "string", value: "" };
 const BOOLEAN_ORDER = error("#VALUE!", "真偽値は大小を比べられません");
 
 // 大小比較で Blank の代わりに使う値。相手が Boolean か Instant なら Blank のまま残し、型の不一致にする。

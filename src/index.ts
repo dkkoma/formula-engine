@@ -3,6 +3,7 @@ export type { CalendarAdapter, CalendarUnit, DateTimeFields, ElapsedUnit } from 
 export type { ColumnDef, ColumnId } from "./compiler";
 export { createEngine, toRows } from "./engine";
 export type { CellInput, ComputeOptions, ComputeResult, Engine, EngineOptions, Row } from "./engine";
+export type { CustomFunction, Param, ParamType, Signature } from "./functions/types";
 export { tokenize } from "./lexer";
 export type { Punct, Token } from "./lexer";
 export { parse } from "./parser";

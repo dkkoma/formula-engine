@@ -1,5 +1,8 @@
 import type { CalendarAdapter, Context } from "./calendar";
 import { type ColumnDef, type ColumnId, compilePlan, type Plan } from "./compiler";
+import { copySignature, customFunction } from "./functions/custom";
+import { BUILTINS } from "./functions/index";
+import type { Builtin, CustomFunction, Signature } from "./functions/types";
 import { type TemporalLike, temporalCalendar } from "./temporal-calendar";
 import { BLANK, type ErrorValue, fromInput, type Value } from "./values";
 
@@ -13,8 +16,12 @@ export type EngineOptions = { timeZone: string; columns: ColumnDef[]; calendar?:
 export interface Engine {
 	readonly errors: Record<ColumnId, ErrorValue>;
 	setColumns(columns: ColumnDef[]): Record<ColumnId, ErrorValue>;
+	registerFunction(name: string, impl: CustomFunction, signature: Signature): Record<ColumnId, ErrorValue>;
 	compute(rows: Row[], options?: ComputeOptions): ComputeResult;
+	signatures(): Record<string, Signature>;
 }
+
+const FUNCTION_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 export function createEngine(options: EngineOptions): Engine {
 	const calendar = options.calendar ?? defaultCalendar();
@@ -23,18 +30,36 @@ export function createEngine(options: EngineOptions): Engine {
 		throw new TypeError(`timeZone「${String(timeZone)}」は IANA のタイムゾーン名として使えません`);
 	}
 	const ctx: Context = { timeZone, calendar };
-	let plan = compilePlan(checkColumns(options.columns), ctx);
+	const custom = new Map<string, Builtin>();
+	const functions = () => new Map([...Object.entries(BUILTINS), ...custom]);
+	let columns = checkColumns(options.columns);
+	let plan = compilePlan(columns, functions(), ctx);
 
 	return {
 		get errors() {
 			return plan.errors;
 		},
-		setColumns(columns) {
-			plan = compilePlan(checkColumns(columns), ctx);
+		setColumns(next) {
+			columns = checkColumns(next);
+			plan = compilePlan(columns, functions(), ctx);
+			return plan.errors;
+		},
+		registerFunction(name, impl, signature) {
+			if (typeof name !== "string" || !FUNCTION_NAME.test(name)) {
+				throw new TypeError(`関数名「${String(name)}」は [A-Za-z_][A-Za-z0-9_]* の形にしてください`);
+			}
+			const upper = name.toUpperCase();
+			if (Object.hasOwn(BUILTINS, upper)) throw new TypeError(`${upper} は組み込み関数と同じ名前です`);
+			if (typeof impl !== "function") throw new TypeError("impl には関数を渡してください");
+			custom.set(upper, customFunction(impl, signature));
+			plan = compilePlan(columns, functions(), ctx);
 			return plan.errors;
 		},
 		compute(rows) {
 			return run(plan, rows);
+		},
+		signatures() {
+			return Object.fromEntries([...functions()].map(([name, entry]) => [name, copySignature(entry.signature)]));
 		},
 	};
 }
