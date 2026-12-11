@@ -1,9 +1,19 @@
 {
   "name": "formula-engine",
-  "version": "0.0.0",
-  "private": true,
-  "description": "テーブル編集アプリ向けの計算式ライブラリ",
+  "version": "0.1.0",
+  "description": "Airtable のような表のための、列ごとの計算式を評価するライブラリ。状態を持たず、依存パッケージはない",
+  "keywords": [
+    "formula",
+    "spreadsheet",
+    "airtable",
+    "expression",
+    "evaluator",
+    "table",
+    "temporal"
+  ],
+  "license": "MIT",
   "type": "module",
+  "sideEffects": false,
   "main": "./dist/index.cjs",
   "module": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -17,16 +27,22 @@
         "types": "./dist/index.d.cts",
         "default": "./dist/index.cjs"
       }
-    }
+    },
+    "./package.json": "./package.json"
   },
   "files": [
-    "dist"
+    "dist",
+    "SPEC.md"
   ],
+  "engines": {
+    "node": ">=18"
+  },
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "build": "tsup src/index.ts --format esm,cjs --dts --clean",
-    "bench": "pnpm build && node bench/compute.ts"
+    "bench": "pnpm build && node bench/compute.ts",
+    "prepublishOnly": "pnpm typecheck && pnpm test && pnpm build"
   },
   "devDependencies": {
     "temporal-polyfill": "^1.0.9",
