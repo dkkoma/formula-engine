@@ -2,6 +2,8 @@ import type { BinaryOp, Expr } from "./ast";
 import { type Punct, type Token, tokenize } from "./lexer";
 import { type ParseError, type Result, syntaxError } from "./result";
 
+const MAX_DEPTH = 20;
+
 class ParseFailure {
 	readonly error: ParseError;
 	constructor(error: ParseError) {
@@ -22,6 +24,7 @@ export function parse(source: string): Result<Expr> {
 
 function parseTokens(source: string, tokens: Token[]): Expr {
 	let pos = 0;
+	let depth = 0;
 
 	// tokens は必ず eof で終わり、pos は eof より先に進まない。
 	function peek(): Token {
@@ -56,6 +59,14 @@ function parseTokens(source: string, tokens: Token[]): Expr {
 		fail("閉じる ) がありません", token.start, token.end);
 	}
 
+	function nested<T>(opener: Token, inner: () => T): T {
+		if (depth === MAX_DEPTH) fail(`入れ子が深すぎます（${MAX_DEPTH}段まで）`, opener.start, opener.end);
+		depth++;
+		const result = inner();
+		depth--;
+		return result;
+	}
+
 	function leftAssoc(ops: readonly BinaryOp[], operand: () => Expr): () => Expr {
 		return () => {
 			let left = operand();
@@ -68,13 +79,13 @@ function parseTokens(source: string, tokens: Token[]): Expr {
 	}
 
 	function unary(): Expr {
-		const start = peek().start;
+		const sign = peek();
 		const op = take(["+", "-"]);
 		if (op === undefined) return primary();
-		const operand = unary();
+		const operand = nested(sign, unary);
 		const next = peek();
 		if (next.kind === "punct" && next.value === "^") {
-			fail("符号と ^ を続けるときは括弧で区切ってください", start, next.end);
+			fail("符号と ^ を続けるときは括弧で区切ってください", sign.start, next.end);
 		}
 		return { kind: "unary", op, operand };
 	}
@@ -98,15 +109,17 @@ function parseTokens(source: string, tokens: Token[]): Expr {
 				return { kind: "columnName", name: token.name };
 			case "ident": {
 				const name = token.name.toUpperCase();
-				if (take(["("]) !== undefined) return { kind: "call", name, args: args() };
+				if (take(["("]) !== undefined) return { kind: "call", name, args: nested(token, args) };
 				if (name === "TRUE" || name === "FALSE") return { kind: "boolean", value: name === "TRUE" };
 				return fail(`${token.name} の後に ( がありません`, token.start, token.end);
 			}
 			case "punct": {
 				if (token.value !== "(") return unexpected(token);
-				const inner = comparison();
-				closeParen();
-				return inner;
+				return nested(token, () => {
+					const inner = comparison();
+					closeParen();
+					return inner;
+				});
 			}
 			case "eof":
 				return unexpected(token);

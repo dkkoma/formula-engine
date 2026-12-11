@@ -174,6 +174,46 @@ describe("parse", () => {
 		);
 	});
 
+	describe("入れ子の上限", () => {
+		const parens = (n: number, inner = "1") => "(".repeat(n) + inner + ")".repeat(n);
+		const calls = (n: number, inner = "1") => "F(".repeat(n) + inner + ")".repeat(n);
+		const signs = (n: number, inner = "1") => "-".repeat(n) + inner;
+
+		it.each([
+			["括弧", parens],
+			["関数呼び出し", calls],
+			["単項の符号", signs],
+		])("%s は20段まで書けて、21段は構文エラー", (_, nest) => {
+			expect(parse(nest(20)).ok).toBe(true);
+			expectSyntaxError(nest(21));
+		});
+
+		it("括弧、関数呼び出し、単項の符号の段数は合わせて数える", () => {
+			expect(parse(calls(7, parens(7, signs(6)))).ok).toBe(true);
+			expectSyntaxError(calls(7, parens(7, signs(7))));
+		});
+
+		it("隣り合う引数の段数は足し合わせない", () => {
+			expect(parse(`F(${parens(19)}, ${parens(19)})`).ok).toBe(true);
+		});
+
+		it("SPEC の例は通る", () => {
+			expect(show("IF({a}, (1 + 2) * 3, -{b})")).toBe("(IF {a} (* (+ 1 2) 3) (- {b}))");
+		});
+
+		it("極端に深い入れ子でも例外を投げずにエラーを返す", () => {
+			expectSyntaxError(parens(100_000));
+			expectSyntaxError(calls(100_000));
+			expectSyntaxError(signs(100_000));
+		});
+
+		it("エラーの位置は21段目を開いたトークン", () => {
+			expect(parse(parens(21))).toMatchObject({ ok: false, error: { start: 20, end: 21 } });
+			expect(parse(calls(21))).toMatchObject({ ok: false, error: { start: 40, end: 41 } });
+			expect(parse(signs(21))).toMatchObject({ ok: false, error: { start: 20, end: 21 } });
+		});
+	});
+
 	describe("エラーの位置", () => {
 		it.each([
 			["1 + %", 4, 5],
