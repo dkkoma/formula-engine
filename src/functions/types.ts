@@ -24,8 +24,10 @@ export type Builtin = {
 } & (
 	| {
 			kind: "strict";
-			// Blank の引数を変換する前に取り除き、impl に渡さない（MIN、MAX）。
-			skipBlank?: true;
+			// Blank の引数の扱い。既定では §7.3 の変換に従う（instant の引数の Blank だけは Blank を返す）。
+			// skip: 変換する前に取り除き、impl に渡さない（MIN、MAX）。
+			// blank: どの引数でも Blank なら Blank を返す（§8.4 の日時の関数）。
+			blank?: "skip" | "blank";
 			impl(args: NonError[], ctx: Context): Value;
 	  }
 	| { kind: "lazy"; impl(args: Thunk[], ctx: Context): Value }

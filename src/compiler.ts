@@ -184,7 +184,7 @@ function compileFormula(
 				);
 		}
 
-		const { impl, skipBlank } = entry;
+		const { impl, blank } = entry;
 		return (data, r) => {
 			const values: NonError[] = new Array(nodes.length);
 			for (let i = 0; i < nodes.length; i++) {
@@ -195,11 +195,13 @@ function compileFormula(
 			let kept = 0;
 			for (let i = 0; i < nodes.length; i++) {
 				const value = values[i]!;
-				if (skipBlank && value.type === "blank") continue;
+				if (value.type === "blank") {
+					if (blank === "skip") continue;
+					// §7.3: instant の引数に Blank を渡すと、関数は Blank を返す。§8.4: 日時の関数はどの引数でも。
+					if (blank === "blank" || types[i] === "instant") return BLANK;
+				}
 				const v = converters[i]!(value);
 				if (v.type === "error") return v;
-				// §7.3: instant の引数に Blank を渡すと、関数は Blank を返す。
-				if (v.type === "blank" && types[i] === "instant") return BLANK;
 				values[kept++] = v;
 			}
 			values.length = kept;

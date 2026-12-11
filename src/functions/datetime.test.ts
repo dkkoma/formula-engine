@@ -92,8 +92,13 @@ describe("DATETIME", () => {
 	});
 
 	it("Blank と型の不一致は、左にある方を返す", () => {
-		expect(tokyo("DATETIME(2026, 1.5, {#a})")).toEqual(err("#VALUE!"));
-		expect(tokyo("DATETIME(2026, {#a}, 1.5)")).toEqual(blank);
+		expect(tokyo('DATETIME(2026, "x", {#a})')).toEqual(err("#VALUE!"));
+		expect(tokyo('DATETIME(2026, {#a}, "x")')).toEqual(blank);
+	});
+
+	it("Blank は、整数や範囲の検査より先に返す", () => {
+		expect(tokyo("DATETIME(2026, 1.5, {#a})")).toEqual(blank);
+		expect(tokyo("DATETIME(2026, 13, {#a})")).toEqual(blank);
 	});
 
 	it("引数のエラーは Blank より先に返す", () => {

@@ -1,5 +1,4 @@
-import type { CalendarUnit, Context, DateTimeFields, ElapsedUnit } from "../calendar";
-import { convertArg } from "../operators";
+import type { CalendarUnit, DateTimeFields, ElapsedUnit } from "../calendar";
 import { BLANK, error, instant, type NonError, num, type Value } from "../values";
 import type { Builtin, Param, ParamType } from "./types";
 
@@ -27,16 +26,13 @@ type Instant = Extract<NonError, { type: "instant" }>;
 // instant の引数は、エンジンが Instant に変換してから渡す（§7.3）。
 const usOf = (v: NonError | undefined) => (v as Instant).us;
 
-// §8.4: 日時の関数は、どの引数に Blank を渡しても Blank を返す。instant 以外の引数は、§7.3 の変換で Blank が
-// 0 や "" になってしまうので any として登録し、ここで Blank を除いてから変換する。
-function arg(v: NonError, type: "number" | "string", name: string, ctx: Context): Value {
-	return v.type === "blank" ? BLANK : convertArg(v, type, undefined, `${name} の引数`, ctx);
-}
+// number と string の引数は、エンジンが変換してから渡す（§7.3）。Blank は blank: "blank" でエンジンが先に返す（§8.4）。
+const numOf = (v: NonError | undefined) => (v as Extract<NonError, { type: "number" }>).value;
+const textOf = (v: NonError | undefined) => (v as Extract<NonError, { type: "string" }>).value;
 
-function unitArg(v: NonError, name: string, ctx: Context): Unit | Value {
-	const text = arg(v, "string", name, ctx);
-	if (text.type !== "string") return text;
-	return UNITS.get(text.value) ?? error("#VALUE!", `"${text.value}" は単位として使えません`);
+function unitOf(v: NonError | undefined): Unit | Value {
+	const text = textOf(v);
+	return UNITS.get(text) ?? error("#VALUE!", `"${text}" は単位として使えません`);
 }
 
 const param = (name: string, type: ParamType, optional?: true): Param =>
@@ -57,30 +53,31 @@ function part(field: keyof DateTimeFields | "weekday", description: string): Bui
 export const datetime: Record<string, Builtin> = {
 	DATEADD: {
 		kind: "strict",
+		blank: "blank",
 		signature: {
-			params: [param("日時", "instant"), param("数", "any"), param("単位", "any")],
+			params: [param("日時", "instant"), param("数", "number"), param("単位", "string")],
 			returns: "instant",
 			description: "日時に、単位（\"day\" や \"hour\" など）で数えた数を足す。day 以上の単位では数を整数にする",
 		},
 		impl([t, n, u], ctx) {
-			const x = arg(n!, "number", "DATEADD", ctx);
-			if (x.type !== "number") return x;
-			const unit = unitArg(u!, "DATEADD", ctx);
-			if (unit.type === "elapsed") return instant(usOf(t) + roundHalfAwayFromZero(x.value * unit.us));
+			const x = numOf(n);
+			const unit = unitOf(u);
+			if (unit.type === "elapsed") return instant(usOf(t) + roundHalfAwayFromZero(x * unit.us));
 			if (unit.type !== "calendar") return unit;
-			if (!Number.isInteger(x.value)) return error("#VALUE!", `${unit.name} を単位にするときは、足す数を整数にしてください`);
-			return instant(ctx.calendar.addCalendar(usOf(t), x.value, unit.name, ctx.timeZone));
+			if (!Number.isInteger(x)) return error("#VALUE!", `${unit.name} を単位にするときは、足す数を整数にしてください`);
+			return instant(ctx.calendar.addCalendar(usOf(t), x, unit.name, ctx.timeZone));
 		},
 	},
 	DATEDIFF: {
 		kind: "strict",
+		blank: "blank",
 		signature: {
-			params: [param("開始", "instant"), param("終了", "instant"), param("単位", "any")],
+			params: [param("開始", "instant"), param("終了", "instant"), param("単位", "string")],
 			returns: "number",
 			description: "開始から終了までを単位で数える。day 以上の単位では、経過した満の数を返す",
 		},
 		impl([s, e, u], ctx) {
-			const unit = unitArg(u!, "DATEDIFF", ctx);
+			const unit = unitOf(u);
 			const start = usOf(s);
 			const end = usOf(e);
 			if (unit.type === "elapsed") return num((end - start) / unit.us);
@@ -90,27 +87,23 @@ export const datetime: Record<string, Builtin> = {
 	},
 	DATETIME: {
 		kind: "strict",
+		blank: "blank",
 		signature: {
 			params: [
-				param("年", "any"),
-				param("月", "any"),
-				param("日", "any"),
-				param("時", "any", true),
-				param("分", "any", true),
-				param("秒", "any", true),
-				param("マイクロ秒", "any", true),
+				param("年", "number"),
+				param("月", "number"),
+				param("日", "number"),
+				param("時", "number", true),
+				param("分", "number", true),
+				param("秒", "number", true),
+				param("マイクロ秒", "number", true),
 			],
 			returns: "instant",
 			description: "timeZone の上の日時を返す。引数はすべて整数",
 		},
 		impl(args, ctx) {
-			const xs: number[] = [];
-			for (const v of args) {
-				const x = arg(v, "number", "DATETIME", ctx);
-				if (x.type !== "number") return x;
-				if (!Number.isInteger(x.value)) return error("#VALUE!", "DATETIME の引数は整数にしてください");
-				xs.push(x.value);
-			}
+			const xs = args.map(numOf);
+			if (!xs.every(Number.isInteger)) return error("#VALUE!", "DATETIME の引数は整数にしてください");
 			const [year, month, day, hour = 0, minute = 0, second = 0, microsecond = 0] = xs;
 			const fields = { year: year!, month: month!, day: day!, hour, minute, second, microsecond };
 			const us = ctx.calendar.fromFields(fields, ctx.timeZone);
@@ -119,27 +112,28 @@ export const datetime: Record<string, Builtin> = {
 	},
 	DATETIMEVALUE: {
 		kind: "strict",
+		blank: "blank",
 		signature: {
-			params: [param("文字列", "any")],
+			params: [param("文字列", "string")],
 			returns: "instant",
 			description: "ISO 8601 形式の文字列を日時にする。オフセットがなければ timeZone の上の時刻とみなす",
 		},
 		impl([v], ctx) {
-			const text = arg(v!, "string", "DATETIMEVALUE", ctx);
-			if (text.type !== "string") return text;
-			const us = ctx.calendar.parse(text.value, ctx.timeZone);
-			return us === undefined ? error("#VALUE!", `"${text.value}" は日時として読み取れません`) : instant(us);
+			const text = textOf(v);
+			const us = ctx.calendar.parse(text, ctx.timeZone);
+			return us === undefined ? error("#VALUE!", `"${text}" は日時として読み取れません`) : instant(us);
 		},
 	},
 	DATETRUNC: {
 		kind: "strict",
+		blank: "blank",
 		signature: {
-			params: [param("日時", "instant"), param("単位", "any")],
+			params: [param("日時", "instant"), param("単位", "string")],
 			returns: "instant",
 			description: "日時を単位の始まりに切り捨てる（\"month\" なら月初の0時）。週は月曜日から始まる",
 		},
 		impl([t, u], ctx) {
-			const unit = unitArg(u!, "DATETRUNC", ctx);
+			const unit = unitOf(u);
 			if (unit.type !== "elapsed" && unit.type !== "calendar") return unit;
 			return instant(ctx.calendar.truncate(usOf(t), unit.name, ctx.timeZone));
 		},

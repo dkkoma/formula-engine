@@ -36,7 +36,7 @@ function roundWith(toInteger: (x: number) => number, description: string): Built
 function extreme(pick: (...values: number[]) => number, description: string): Builtin {
 	return {
 		kind: "strict",
-		skipBlank: true,
+		blank: "skip",
 		signature: { params: [number("数値1")], variadic: number("…"), returns: "number", description },
 		impl(args) {
 			if (args.length === 0) return BLANK;
