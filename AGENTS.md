@@ -39,5 +39,8 @@ Claude Code では、次のものが使えない。該当する手順は `Skippe
 
 ## 開発環境
 
-- ツールチェーン（パッケージマネージャー、テストランナー、ビルドツール）は最初の実装タスクで決め、決めたらこの節に追記する。
-- 検証は、少なくとも型検査とテストの両方が通ることを確認する。
+- パッケージマネージャーは pnpm、言語は TypeScript（`strict`、`noUncheckedIndexedAccess`、`exactOptionalPropertyTypes`）、テストは vitest、ビルドは tsup を使う。
+- TypeScript は 6 系に固定する。tsup 9 の型定義の生成は TypeScript のコンパイラー API を使うが、TypeScript 7 にはその API がない。
+- ソースは `src/` に置く。テストは対象のソースの隣に `*.test.ts` として置く。公開APIは `src/index.ts` から再エクスポートする。
+- `pnpm build` は `dist/` に ESM（`index.js`）、CJS（`index.cjs`）、型定義（`index.d.ts`、`index.d.cts`）を出力する。
+- 検証では `pnpm typecheck`、`pnpm test`、`pnpm build` がすべて通ることを確認する。
