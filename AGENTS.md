@@ -44,3 +44,5 @@ Claude Code では、次のものが使えない。該当する手順は `Skippe
 - ソースは `src/` に置く。テストは対象のソースの隣に `*.test.ts` として置く。公開APIは `src/index.ts` から再エクスポートする。
 - `pnpm build` は `dist/` に ESM（`index.js`）、CJS（`index.cjs`）、型定義（`index.d.ts`、`index.d.cts`）を出力する。
 - 検証では `pnpm typecheck`、`pnpm test`、`pnpm build` がすべて通ることを確認する。
+- `pnpm bench` は `dist/` をビルドしてから、50,000行×計算式30列の `compute` にかかる時間を測る（`bench/compute.ts`）。
+- Node には Temporal がないので、テストとベンチマークでは devDependency の `temporal-polyfill` から `temporalCalendar(Temporal)` を作って渡す。ライブラリ本体は polyfill に依存しない。
