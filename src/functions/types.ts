@@ -22,6 +22,11 @@ export type Builtin = {
 	// 引数を params の組の繰り返しとして受け取る（IFS）。引数の数は params の数の倍数でなければならない。
 	pairs?: true;
 } & (
-	| { kind: "strict"; impl(args: NonError[], ctx: Context): Value }
+	| {
+			kind: "strict";
+			// Blank の引数を変換する前に取り除き、impl に渡さない（MIN、MAX）。
+			skipBlank?: true;
+			impl(args: NonError[], ctx: Context): Value;
+	  }
 	| { kind: "lazy"; impl(args: Thunk[], ctx: Context): Value }
 );

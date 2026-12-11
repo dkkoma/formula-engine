@@ -184,7 +184,7 @@ function compileFormula(
 				);
 		}
 
-		const { impl } = entry;
+		const { impl, skipBlank } = entry;
 		return (data, r) => {
 			const values: NonError[] = new Array(nodes.length);
 			for (let i = 0; i < nodes.length; i++) {
@@ -192,13 +192,17 @@ function compileFormula(
 				if (v.type === "error") return v;
 				values[i] = v;
 			}
+			let kept = 0;
 			for (let i = 0; i < nodes.length; i++) {
-				const v = converters[i]!(values[i]!);
+				const value = values[i]!;
+				if (skipBlank && value.type === "blank") continue;
+				const v = converters[i]!(value);
 				if (v.type === "error") return v;
 				// §7.3: instant の引数に Blank を渡すと、関数は Blank を返す。
 				if (v.type === "blank" && types[i] === "instant") return BLANK;
-				values[i] = v;
+				values[kept++] = v;
 			}
+			values.length = kept;
 			return impl(values, ctx);
 		};
 	}

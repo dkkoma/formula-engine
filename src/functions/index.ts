@@ -1,4 +1,7 @@
 import { logic } from "./logic";
 import type { Builtin } from "./types";
 
-export const BUILTINS: Readonly<Record<string, Builtin>> = { ...logic };
+// 分類ごとの表を1行ずつ並べる。import とこの並びはファイル名の順にする。
+export const BUILTINS: Readonly<Record<string, Builtin>> = {
+	...logic,
+};
