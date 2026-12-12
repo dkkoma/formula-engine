@@ -12,6 +12,14 @@
     "temporal"
   ],
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/dkkoma/formula-engine.git"
+  },
+  "homepage": "https://github.com/dkkoma/formula-engine#readme",
+  "bugs": {
+    "url": "https://github.com/dkkoma/formula-engine/issues"
+  },
   "type": "module",
   "sideEffects": false,
   "main": "./dist/index.cjs",
