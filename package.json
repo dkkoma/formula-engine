@@ -34,9 +34,6 @@
     "dist",
     "SPEC.md"
   ],
-  "engines": {
-    "node": ">=18"
-  },
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
